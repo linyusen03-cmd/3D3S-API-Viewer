@@ -1,0 +1,74 @@
+--- a/connect.py
++++ b/connect.py
+@@ -2,2 +2,3 @@
+ import argparse
++import importlib.util
+ from collections import Counter
+@@ -20,2 +21,6 @@
+ HOME = Path(__file__).resolve().parent
++# 模块也会被其他外部脚本从绝对路径导入，不能依赖启动时的当前目录。
++_spec = importlib.util.spec_from_file_location("three_ds_monitor", HOME / "three_ds_monitor.py")
++trace = importlib.util.module_from_spec(_spec)
++_spec.loader.exec_module(trace)
+ WORK = HOME.parents[1] / 'work' / '3d3s_current'
+@@ -43,3 +48,5 @@
+ 
+-def reader(*args, timeout=20):
++def reader(*args, timeout=20, model=''):
++    if trace.enabled():
++        return trace.reader(READER,model,args,timeout)
+     proc = subprocess.run([READER, *map(str,args)], capture_output=True, text=True, encoding='utf8', timeout=timeout)
+@@ -145,3 +152,5 @@
+     doc=active(app,p,path)
+-    before,ents=snapshot(doc)
++    with trace.Call(pid,path,'COM','读取','GetStatus','读取活动图状态与图元') as call:
++        before,ents=snapshot(doc)
++        call.result=before
+     result=dict(file=str(path),pid=pid,before=before)
+@@ -152,13 +161,17 @@
+     reader('--idle')
+-    cmd=ensure_entry(app,p,path)
++    with trace.Call(pid,path,'COM','连接','EnsureEntry','检查或加载只读接入入口') as call:
++        cmd=ensure_entry(app,p,path)
++        call.result={'entry':cmd}
+     result['entry']=cmd
+     require(not any(connected(q) for q in acad_processes()),'已有 CAD 使用消息服务。')
+-    active(app,p,path).PostCommand(cmd+'\r')
+-    end=time.monotonic()+30
+-    while not connected(p):
+-        require(time.monotonic()<end,'未观察到目标实例连接原厂接口，请核对 CAD 命令行，未重发。')
+-        time.sleep(.15)
+-    time.sleep(.5)
+-    require(not any(connected(q) for q in acad_processes() if q!=p),'检测到多个实例连接消息服务。')
+-    rows=reader(pid,hwnd,timeout=max(90,30+len(ents)*.3))
++    with trace.Call(pid,path,'COM','连接','PostCommand','等待目标进程接入消息服务',{'command':cmd}) as call:
++        active(app,p,path).PostCommand(cmd+'\r')
++        end=time.monotonic()+30
++        while not connected(p):
++            require(time.monotonic()<end,'未观察到目标实例连接原厂接口，请核对 CAD 命令行，未重发。')
++            time.sleep(.15)
++        time.sleep(.5)
++        require(not any(connected(q) for q in acad_processes() if q!=p),'检测到多个实例连接消息服务。')
++        call.result={'connected':True}
++    rows=reader(pid,hwnd,model=path,timeout=max(90,30+len(ents)*.3))
+     end=time.monotonic()+15
+@@ -174,5 +187,7 @@
+     reader('--idle')
+-    after,final_ents=snapshot(doc)
+-    require(ents==final_ents and before==after,'接入前后图元或图纸状态有变化，请核对。')
+-    result.update(after=after,summary=validate(rows,pid,ents),finished=True,queue_idle=True)
++    with trace.Call(pid,path,'COM','读取','Validate','核对活动图与读取结果') as call:
++        after,final_ents=snapshot(doc)
++        require(ents==final_ents and before==after,'接入前后图元或图纸状态有变化，请核对。')
++        result.update(after=after,summary=validate(rows,pid,ents),finished=True,queue_idle=True)
++        call.result=result['summary']
+     if args.full:
+@@ -192,3 +207,7 @@
+         require(win32api.GetLastError()!=winerror.ERROR_ALREADY_EXISTS,'另一次接入仍在运行。')
+-        print(json.dumps(run(args),ensure_ascii=False,indent=2))
++        with trace.Call(args.pid or 0,'','COM','读取','ConnectWorkflow','读取当前 3D3S 模型',{'statusOnly':args.status,'full':args.full}) as job:
++            reply=run(args)
++            job.meta.update(pid=reply['pid'],model=Path(reply['file']).name)
++            job.result=reply.get('summary',reply.get('before'))
++            print(json.dumps(reply,ensure_ascii=False,indent=2))
+     except Exception as err:

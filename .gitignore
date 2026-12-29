@@ -1,0 +1,36 @@
+# 本机路径、用户模型、接入数据与会话导出不得进入版本库
+viewer.local.json
+*.local.json
+artifacts/
+.vs/
+bin/
+obj/
+__pycache__/
+*.py[cod]
+*.pdb
+*.user
+*.suo
+*.dwg
+*.dwt
+*.dxf
+*.dwl*
+*.chk
+*.基础
+*.docx
+*.xlsx
+*.csv
+*.log
+*.jsonl
+*.bak
+*.tmp
+*.zip
+*.dll
+*.exe
+!3D3S API 请求查看器.exe
+*.pem
+*.pfx
+.env
+.env.*
+logs/
+runs/
+!接入/Codex3D3S.dll

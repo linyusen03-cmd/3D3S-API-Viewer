@@ -1,0 +1,133 @@
+--- a/run_trial.py
++++ b/run_trial.py
+@@ -8,2 +8,3 @@
+ import report_reader as rr
++import three_ds_monitor as trace
+ from datetime import datetime
+@@ -92,3 +93,5 @@
+     try:
+-        execute(l,parent,job,model,t0)
++        with trace.Call(0,model,'COM','连接','RUN','执行并校验自动化任务') as task:
++            execute(l,parent,job,model,t0)
++            task.result={'verified':True}
+     except BaseException as ex:
+@@ -105,4 +108,7 @@
+     event('OPEN')
+-    p=l.start_host(90,dict(os.environ,CODEX_YARI3600_TARGET=str(model)))
+-    (job/'trial.pid').write_text(str(p.pid),encoding='ascii')
++    with trace.Call(0,model,'COM','连接','OPEN','启动并核对专用宿主进程') as call:
++        p=l.start_host(90,dict(os.environ,CODEX_YARI3600_TARGET=str(model)))
++        (job/'trial.pid').write_text(str(p.pid),encoding='ascii')
++        call.meta['pid']=p.pid
++        call.result={'pid':p.pid}
+     def bind():
+@@ -131,34 +137,40 @@
+         event(key,pid=p.pid)
+-        d.SendCommand('CXTR'+key+'\r');time.sleep(.4)
+-        added=ls()-prior
+-        assert len(added)==1
+-        data=[json.loads(x) for x in next(iter(added)).read_text(encoding='utf8').splitlines()]
+-        assert data[-1]['kind']=='complete',data[-1]
+-        binding=rr.get(data,'binding')
+-        rr.need(len(binding)==1 and binding[0]['pid']==p.pid and Path(binding[0]['model'])==model
+-                and Path(binding[0]['plugin'])==DLL,'模块路径、进程号或模型绑定不符。')
+-        bind()
+-        return data
++        with trace.operation(p.pid,model,key) as call:
++            d.SendCommand('CXTR'+key+'\r');time.sleep(.4)
++            added=ls()-prior
++            assert len(added)==1
++            data=[json.loads(x) for x in next(iter(added)).read_text(encoding='utf8').splitlines()]
++            call.records(data)
++            assert data[-1]['kind']=='complete',data[-1]
++            binding=rr.get(data,'binding')
++            rr.need(len(binding)==1 and binding[0]['pid']==p.pid and Path(binding[0]['model'])==model
++                    and Path(binding[0]['plugin'])==DLL,'模块路径、进程号或模型绑定不符。')
++            bind()
++            return data
+     def qsave():
+         app,d=bind()
+-        d.SendCommand('_.QSAVE\r');time.sleep(.8)
+-        app,d=bind()
+-        assert l.read_when_idle(lambda: d.Saved and d.GetVariable('DBMOD')==0)
+-        event('QSAVE',dbmod=0)
++        with trace.Call(p.pid,model,'COM','保存','QSAVE','保存并检查图纸状态',{'command':'_.QSAVE'}) as call:
++            d.SendCommand('_.QSAVE\r');time.sleep(.8)
++            app,d=bind()
++            assert l.read_when_idle(lambda: d.Saved and d.GetVariable('DBMOD')==0)
++            event('QSAVE',dbmod=0)
++            call.result={'saved':True,'dbmod':0}
+     def reopen(bridge,replace=False):
+         app,d=bind()
+-        assert d.Saved and not d.GetVariable('DBMOD')
+-        old=sha(model)
+-        app.Documents.Open(str(bridge),False)
+-        app,tmp=opened(bridge,pressure=replace,empty=not replace)
+-        assert l.read_when_idle(lambda: d.Saved and Path(d.FullName)==model) and old==sha(model)
+-        d.Close(False);time.sleep(.7)
+-        if replace:
+-            assert old==sha(model) and not model.with_suffix('.dwl').exists()
+-            model.write_bytes(bridge.read_bytes())
+-        app.Documents.Open(str(model),False)
+-        app,d=opened(model,pressure=True)
+-        assert l.read_when_idle(lambda: Path(tmp.FullName)==bridge)
+-        tmp.Close(False);time.sleep(.6);bind()
+-        event('REOPEN',model=str(model),pressure=0.60)
++        with trace.Call(p.pid,model,'COM','连接','REOPEN','重新打开并核对模型',{'replace':replace}) as call:
++            assert d.Saved and not d.GetVariable('DBMOD')
++            old=sha(model)
++            app.Documents.Open(str(bridge),False)
++            app,tmp=opened(bridge,pressure=replace,empty=not replace)
++            assert l.read_when_idle(lambda: d.Saved and Path(d.FullName)==model) and old==sha(model)
++            d.Close(False);time.sleep(.7)
++            if replace:
++                assert old==sha(model) and not model.with_suffix('.dwl').exists()
++                model.write_bytes(bridge.read_bytes())
++            app.Documents.Open(str(model),False)
++            app,d=opened(model,pressure=True)
++            assert l.read_when_idle(lambda: Path(tmp.FullName)==bridge)
++            tmp.Close(False);time.sleep(.6);bind()
++            event('REOPEN',model=str(model),pressure=0.60)
++            call.result={'verified':True}
+     app,d=bind()
+@@ -169,6 +181,8 @@
+     load_start=time.monotonic()
+-    d.SendCommand('(command "_.NETLOAD" "'+DLL.as_posix()+'")\r')
+-    pythoncom.PumpWaitingMessages()
+-    load_seconds=round(time.monotonic()-load_start,3)
+-    event('NETLOAD_RETURN',seconds=load_seconds)
++    with trace.Call(p.pid,model,'COM','连接','NETLOAD','加载已校验模块',{'plugin':DLL.name,'secureload':secure}) as call:
++        d.SendCommand('(command "_.NETLOAD" "'+DLL.as_posix()+'")\r')
++        pythoncom.PumpWaitingMessages()
++        load_seconds=round(time.monotonic()-load_start,3)
++        event('NETLOAD_RETURN',seconds=load_seconds)
++        call.result={'seconds':load_seconds}
+     before=op('SCAN');cad=l.read_when_idle(lambda: validate.readcad(d))
+@@ -179,6 +193,10 @@
+     test(op('SCAN'))
+-    app,d=bind();d.Save();time.sleep(1)
+-    assert l.read_when_idle(lambda: d.Saved)
++    with trace.Call(p.pid,model,'COM','保存','Save','保存当前副本') as call:
++        app,d=bind();d.Save();time.sleep(1)
++        assert l.read_when_idle(lambda: d.Saved)
++        call.result={'saved':True}
+     source=job/'checkpoint.dwg';source.write_bytes(model.read_bytes())
+-    stage=job/'pressure.dwg';stage_pressure(app,source,stage)
++    with trace.Call(p.pid,model,'COM','修改','PRESSURE','离线调整副本风压并读回',{'templatePlan':trace.TEMPLATE.get('PRESSURE',{})}) as call:
++        stage=job/'pressure.dwg';stage_pressure(app,source,stage)
++        call.result={'verified':True}
+     reopen(stage,True)
+@@ -205,3 +223,5 @@
+     event('PARSE')
+-    info,members,supports,outputs=rr.parse_run(model,final,direct,forces,since)
++    with trace.Call(p.pid,model,'报告','解析','PARSE','交叉核对报告与接口数据') as call:
++        info,members,supports,outputs=rr.parse_run(model,final,direct,forces,since)
++        call.result=dict(summary=info,members=members,supports=supports)
+     event('CHECKED',**info)
+@@ -209,3 +229,5 @@
+     app,d=bind()
+-    assert outputs==rr.parse_run(model,final,direct,forces,since)[-1]
++    with trace.Call(p.pid,model,'报告','解析','PARSE','保存后复核报告一致性') as call:
++        assert outputs==rr.parse_run(model,final,direct,forces,since)[-1]
++        call.result={'verified':True}
+     assert fields(d).GetXRecordData()[1][1072]==.60
